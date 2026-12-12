@@ -1,0 +1,79 @@
+name: FinLogix DevSecOps Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: finlogix-austral-u4-stack
+
+jobs:
+  security-gates:
+    name: Security Gates (Gitleaks, Checkov/cfn-lint, Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Gate 1 - Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Gate 2 - cfn-lint and Checkov on CloudFormation
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: cloudformation
+          framework: cloudformation
+          soft_fail: false
+
+      - name: Build Docker images for scanning
+        run: |
+          docker build -t logix-backend:ci ./backend
+          docker build -t logix-frontend:ci ./frontend
+
+      - name: Gate 3 - Trivy CRITICAL image scan (Backend)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: logix-backend:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL
+
+      - name: Gate 3 - Trivy CRITICAL image scan (Frontend)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: logix-frontend:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL
+
+  deploy-cloudformation:
+    name: Deploy to AWS CloudFormation
+    needs: security-gates
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy CloudFormation Stack
+        run: |
+          aws cloudformation deploy \
+            --template-file cloudformation/template.yaml \
+            --stack-name ${{ env.STACK_NAME }} \
+            --capabilities CAPABILITY_IAM \
+            --region ${{ env.AWS_REGION }}

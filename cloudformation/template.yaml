@@ -1,0 +1,430 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: FinLogix Austral SpA - Unidad 4 VPC, ALB, EC2 Multi-AZ, SG Encadenados, S3, SSM y CloudTrail
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: finlogix-u4
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  LogixVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-vpc"
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-igw"
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref LogixVpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LogixVpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: us-east-1a
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-subnet-1a"
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LogixVpc
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: us-east-1b
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-subnet-1b"
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref LogixVpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-rt-public"
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  SubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Permite HTTP 80 publico hacia el ALB
+      VpcId: !Ref LogixVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-sg-alb"
+
+  AppNodesSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Solo acepta trafico desde el Security Group del ALB
+      VpcId: !Ref LogixVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-sg-app-nodes"
+
+  LogixEvidencesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-evidencias-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-bucket"
+
+  LogixApiTokenParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/api-token"
+      Type: String
+      Value: "finlogix-token-demo-2026"
+      Description: Token de aplicacion para LogixPay-API
+
+  AppInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LogixLeastPrivilegePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub "${LogixEvidencesBucket.Arn}/*"
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref AppInstanceRole
+
+  LogixAlb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      Name: !Sub "${ProjectName}-alb"
+      Scheme: internet-facing
+      Type: application
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-alb"
+
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${ProjectName}-tg-front"
+      VpcId: !Ref LogixVpc
+      Protocol: HTTP
+      Port: 8080
+      TargetType: instance
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${ProjectName}-tg-back"
+      VpcId: !Ref LogixVpc
+      Protocol: HTTP
+      Port: 8000
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+
+  AlbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LogixAlb
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref FrontendTargetGroup
+
+  ApiListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  NodeA:
+    Type: AWS::EC2::Instance
+    DependsOn: LogixApiTokenParam
+    Properties:
+      InstanceType: t3.micro
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref AppNodesSecurityGroup
+      IamInstanceProfile: !Ref AppInstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          dnf update -y
+          dnf install -y docker awscli
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          TOKEN=$(aws ssm get-parameter --name "/${ProjectName}/api-token" --region ${AWS::Region} --query "Parameter.Value" --output text)
+          cat <<'EOF' > /opt/backend.py
+          import os
+          from fastapi import FastAPI, Header, HTTPException, status
+          from pydantic import BaseModel
+
+          app = FastAPI()
+          TOKEN = os.getenv("LOGIX_API_TOKEN", "finlogix-token-demo-2026")
+
+          class LoginReq(BaseModel):
+              email: str
+              password: str
+
+          @app.get("/health")
+          def health():
+              return {"status": "ok", "node": "us-east-1a"}
+
+          @app.post("/api/v1/auth/login")
+          def login(req: LoginReq):
+              if req.email != "analista@finlogix.cl" or req.password != "FinLogix2026#Seguro":
+                  raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales invalidas")
+              return {"access_token": TOKEN, "token_type": "Bearer"}
+
+          @app.get("/api/v1/liquidaciones")
+          def liq(authorization: str | None = Header(default=None)):
+              if authorization != f"Bearer {TOKEN}":
+                  raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No autorizado")
+              return {"empresa": "FinLogix Austral SpA", "nodo": "us-east-1a", "items": [{"id": "LIQ-101", "monto": 1250000}]}
+          EOF
+          cat <<'EOF' > /opt/Dockerfile.api
+          FROM python:3.12-slim
+          WORKDIR /app
+          RUN pip install --no-cache-dir fastapi uvicorn pydantic
+          COPY backend.py /app/app.py
+          CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+          EOF
+          docker build -t logix-api -f /opt/Dockerfile.api /opt
+          docker run -d --restart always -p 8000:8000 -e LOGIX_API_TOKEN="$TOKEN" logix-api
+
+          cat <<'EOF' > /opt/index.html
+          <html><body><h1>LogixPortal (us-east-1a)</h1><p>Activo en ALB</p></body></html>
+          EOF
+          cat <<'EOF' > /opt/Dockerfile.web
+          FROM nginx:1.27-alpine
+          COPY index.html /usr/share/nginx/html/index.html
+          RUN sed -i 's/listen       80;/listen       8080;/' /etc/nginx/conf.d/default.conf
+          EXPOSE 8080
+          CMD ["nginx", "-g", "daemon off;"]
+          EOF
+          docker build -t logix-web -f /opt/Dockerfile.web /opt
+          docker run -d --restart always -p 8080:8080 logix-web
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-node-1a"
+
+  NodeB:
+    Type: AWS::EC2::Instance
+    DependsOn: LogixApiTokenParam
+    Properties:
+      InstanceType: t3.micro
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PublicSubnetB
+      SecurityGroupIds:
+        - !Ref AppNodesSecurityGroup
+      IamInstanceProfile: !Ref AppInstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          dnf update -y
+          dnf install -y docker awscli
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          TOKEN=$(aws ssm get-parameter --name "/${ProjectName}/api-token" --region ${AWS::Region} --query "Parameter.Value" --output text)
+          cat <<'EOF' > /opt/backend.py
+          import os
+          from fastapi import FastAPI, Header, HTTPException, status
+          from pydantic import BaseModel
+
+          app = FastAPI()
+          TOKEN = os.getenv("LOGIX_API_TOKEN", "finlogix-token-demo-2026")
+
+          class LoginReq(BaseModel):
+              email: str
+              password: str
+
+          @app.get("/health")
+          def health():
+              return {"status": "ok", "node": "us-east-1b"}
+
+          @app.post("/api/v1/auth/login")
+          def login(req: LoginReq):
+              if req.email != "analista@finlogix.cl" or req.password != "FinLogix2026#Seguro":
+                  raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Credenciales invalidas")
+              return {"access_token": TOKEN, "token_type": "Bearer"}
+
+          @app.get("/api/v1/liquidaciones")
+          def liq(authorization: str | None = Header(default=None)):
+              if authorization != f"Bearer {TOKEN}":
+                  raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="No autorizado")
+              return {"empresa": "FinLogix Austral SpA", "nodo": "us-east-1b", "items": [{"id": "LIQ-102", "monto": 980000}]}
+          EOF
+          cat <<'EOF' > /opt/Dockerfile.api
+          FROM python:3.12-slim
+          WORKDIR /app
+          RUN pip install --no-cache-dir fastapi uvicorn pydantic
+          COPY backend.py /app/app.py
+          CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+          EOF
+          docker build -t logix-api -f /opt/Dockerfile.api /opt
+          docker run -d --restart always -p 8000:8000 -e LOGIX_API_TOKEN="$TOKEN" logix-api
+
+          cat <<'EOF' > /opt/index.html
+          <html><body><h1>LogixPortal (us-east-1b)</h1><p>Activo en ALB</p></body></html>
+          EOF
+          cat <<'EOF' > /opt/Dockerfile.web
+          FROM nginx:1.27-alpine
+          COPY index.html /usr/share/nginx/html/index.html
+          RUN sed -i 's/listen       80;/listen       8080;/' /etc/nginx/conf.d/default.conf
+          EXPOSE 8080
+          CMD ["nginx", "-g", "daemon off;"]
+          EOF
+          docker build -t logix-web -f /opt/Dockerfile.web /opt
+          docker run -d --restart always -p 8080:8080 logix-web
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-node-1b"
+
+  LogixCloudTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn:
+      - LogixEvidencesBucket
+      - LogixBucketPolicy
+    Properties:
+      TrailName: !Sub "${ProjectName}-trail"
+      S3BucketName: !Ref LogixEvidencesBucket
+      IsLogging: true
+      IncludeGlobalServiceEvents: true
+      IsMultiRegionTrail: false
+
+  LogixBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogixEvidencesBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !Sub "${LogixEvidencesBucket.Arn}"
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${LogixEvidencesBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+
+Outputs:
+  AlbDnsName:
+    Description: URL publica del Application Load Balancer
+    Value: !GetAtt LogixAlb.DNSName
+  BucketName:
+    Description: Nombre del bucket S3 de evidencias
+    Value: !Ref LogixEvidencesBucket
+  NodeAPublicIp:
+    Description: IP publica Nodo 1a (para probar bloqueo directo en Prueba 3)
+    Value: !GetAtt NodeA.PublicIp

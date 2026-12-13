@@ -142,37 +142,6 @@ Resources:
       Value: "finlogix-token-demo-2026"
       Description: Token de aplicacion para LogixPay-API
 
-  AppInstanceRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ec2.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: LogixLeastPrivilegePolicy
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action:
-                  - ssm:GetParameter
-                  - ssm:GetParameters
-                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*"
-              - Effect: Allow
-                Action:
-                  - s3:PutObject
-                  - s3:GetObject
-                Resource: !Sub "${LogixEvidencesBucket.Arn}/*"
-
-  AppInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      Roles:
-        - !Ref AppInstanceRole
 
   LogixAlb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -248,7 +217,7 @@ Resources:
       SubnetId: !Ref PublicSubnetA
       SecurityGroupIds:
         - !Ref AppNodesSecurityGroup
-      IamInstanceProfile: !Ref AppInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
@@ -320,7 +289,7 @@ Resources:
       SubnetId: !Ref PublicSubnetB
       SecurityGroupIds:
         - !Ref AppNodesSecurityGroup
-      IamInstanceProfile: !Ref AppInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash

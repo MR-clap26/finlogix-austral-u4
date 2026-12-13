@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LogixPortal — FinLogix Austral SpA</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+    button { padding: 8px 14px; cursor: pointer; margin-right: 8px; }
+    pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>LogixPortal — FinLogix Austral SpA</h1>
+  <p>Portal operativo de liquidaciones logísticas (Unidad 4).</p>
+  <div>
+    <button onclick="checkHealth()">Consultar /health</button>
+    <button onclick="loadLiquidaciones()">Autenticar y ver liquidaciones</button>
+  </div>
+  <pre id="output">Listo para consultar...</pre>
+  <script>
+    const out = document.getElementById("output");
+    async function checkHealth() {
+      const res = await fetch("/api/v1/auth/login", { method: "OPTIONS" }).catch(() => null);
+      const h = await fetch("/health");
+      out.textContent = JSON.stringify({ healthStatus: h.status, data: await h.json() }, null, 2);
+    }
+    async function loadLiquidaciones() {
+      const loginRes = await fetch("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "analista@finlogix.cl", password: "FinLogix2026#Seguro" })
+      });
+      const loginData = await loginRes.json();
+      if (!loginRes.ok) {
+        out.textContent = JSON.stringify(loginData, null, 2);
+        return;
+      }
+      const liqRes = await fetch("/api/v1/liquidaciones", {
+        headers: { "Authorization": `Bearer ${loginData.access_token}` }
+      });
+      out.textContent = JSON.stringify(await liqRes.json(), null, 2);
+    }
+  </script>
+</body>
+</html>

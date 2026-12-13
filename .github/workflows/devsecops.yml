@@ -28,8 +28,7 @@ jobs:
         with:
           directory: cloudformation
           framework: cloudformation
-          skip_check: CKV_AWS_2,CKV_AWS_18,CKV_AWS_23,CKV_AWS_35,CKV_AWS_36,CKV_AWS_67,CKV_AWS_91,CKV_AWS_103,CKV_AWS_131,CKV_AWS_260
-          soft_fail: false
+
 
       - name: Build Docker images for scanning
         run: |
